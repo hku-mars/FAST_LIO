@@ -957,6 +957,40 @@ public:
 private:
     void timer_callback()
     {
+        // LiDAR and IMU streams can start at different times. If the LiDAR is
+        // already publishing before the first scan is consumed, lidar_buffer may
+        // hold a backlog of scans; processing them in arrival order keeps the
+        // odometry behind the sensor for seconds. The first scan only initializes
+        // the time base, so drop the stale scans and start from the newest one.
+        if (flg_first_scan)
+        {
+            // A scan selected by an earlier sync_packages() call that did not get
+            // enough IMU data is stale as well; let sync_packages() pick again.
+            lidar_pushed = false;
+            if (lidar_buffer.size() > 1)
+            {
+                const size_t dropped = lidar_buffer.size() - 1;
+                while (lidar_buffer.size() > 1)
+                {
+                    lidar_buffer.pop_front();
+                    time_buffer.pop_front();
+                }
+                RCLCPP_WARN(get_logger(),
+                            "Dropped %zu stale LiDAR scans queued before the first processed scan",
+                            dropped);
+            }
+            // Keep only the last IMU sample before the scan start (for
+            // interpolation) and the ones covering the scan itself.
+            if (!lidar_buffer.empty())
+            {
+                while (imu_buffer.size() > 1 &&
+                       get_time_sec(imu_buffer[1]->header.stamp) <= time_buffer.front())
+                {
+                    imu_buffer.pop_front();
+                }
+            }
+        }
+
         if(sync_packages(Measures))
         {
             if (flg_first_scan)
