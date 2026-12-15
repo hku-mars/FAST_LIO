@@ -1,6 +1,7 @@
 #include <deque>
 #include <Eigen/Dense>
 #include <rclcpp/rclcpp.hpp>
+#include <std_msgs/msg/string.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <nav_msgs/msg/odometry.hpp>
 #include <fast_lio/msg/lio_state.hpp>
@@ -36,9 +37,18 @@ struct State {
 
 class HighRateOdom : public rclcpp::Node
 {
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr log_mode_sub_;
 public:
     HighRateOdom() : Node("lio_highrate_odom")
     {
+    log_mode_sub_ = create_subscription<std_msgs::msg::String>(
+      "/ngd/log_mode", rclcpp::QoS(1).reliable().transient_local(),
+      [this](std_msgs::msg::String::ConstSharedPtr msg) {
+        if (msg->data != "normal" && msg->data != "verbose") return;
+        auto logger = get_logger();
+        logger.set_level(msg->data == "verbose" ? rclcpp::Logger::Level::Debug : rclcpp::Logger::Level::Info);
+        RCLCPP_INFO(logger, "[LOG_MODE_CHANGED] mode=%s", msg->data.c_str());
+      });
         imu_topic_   = declare_parameter<std::string>("imu_topic", "/livox/imu");
         state_topic_ = declare_parameter<std::string>("state_topic", "/lio_state");
         odom_topic_  = declare_parameter<std::string>("odom_topic", "/Odometry_imu");
@@ -100,6 +110,7 @@ private:
         x_.q    = Eigen::Quaterniond(m->rot[3], m->rot[0], m->rot[1], m->rot[2]).normalized();
         P_ = Eigen::Map<const Eigen::Matrix<double, 23, 23, Eigen::RowMajor>>(m->cov.data());
         t_state_ = rclcpp::Time(m->header.stamp).seconds();
+        if (!initialized_) RCLCPP_INFO(get_logger(), "[READY] LIO state initialized");
         initialized_ = true;
 
         // drop IMU older than the last sample at/before the state stamp (kept as "head")
@@ -113,6 +124,12 @@ private:
             step(head, tail, std::max(head.t, t_state_), tail.t);
         }
         if (!buf_.empty() && buf_.back().t > t_state_) publish(buf_.back());
+        static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(get_logger(),log_clock,5000,
+          "[STATUS] frame=%s buffered_imu=%zu state_stamp_s=%.6f",
+          frame_id_.c_str(),buf_.size(),t_state_);
+        RCLCPP_DEBUG_THROTTLE(get_logger(),log_clock,2000,
+          "[PROPAGATION_DEBUG] position_m=(%.3f,%.3f,%.3f)",x_.pos.x(),x_.pos.y(),x_.pos.z());
     }
 
     // ---------------- one mid-point propagation step (mirrors FAST-LIO) ----------------
