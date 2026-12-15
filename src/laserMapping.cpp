@@ -39,6 +39,7 @@
 #include <fstream>
 #include <csignal>
 #include <chrono>
+#include <std_msgs/msg/string.hpp>
 #include <unistd.h>
 #include <Python.h>
 #include <so3_math.h>
@@ -289,7 +290,7 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     double preprocess_start_time = omp_get_wtime();
     if (!is_first_lidar && cur_time < last_timestamp_lidar)
     {
-        std::cerr << "lidar loop back, clear buffer" << std::endl;
+        RCLCPP_WARN(rclcpp::get_logger("laser_mapping"), "[TIME_RESET] timestamp went backwards; clearing buffer");
         lidar_buffer.clear();
     }
     if (is_first_lidar)
@@ -317,7 +318,7 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     scan_count ++;
     if (!is_first_lidar && cur_time < last_timestamp_lidar)
     {
-        std::cerr << "lidar loop back, clear buffer" << std::endl;
+        RCLCPP_WARN(rclcpp::get_logger("laser_mapping"), "[TIME_RESET] timestamp went backwards; clearing buffer");
         lidar_buffer.clear();
     }
     if(is_first_lidar)
@@ -328,14 +329,16 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     
     if (!time_sync_en && abs(last_timestamp_imu - last_timestamp_lidar) > 10.0 && !imu_buffer.empty() && !lidar_buffer.empty() )
     {
-        printf("IMU and LiDAR not Synced, IMU time: %lf, lidar header time: %lf \n",last_timestamp_imu, last_timestamp_lidar);
+        static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("laser_mapping"),log_clock,30000,
+            "[TIMESTAMP_INVALID] imu_s=%.6f lidar_s=%.6f",last_timestamp_imu,last_timestamp_lidar);
     }
 
     if (time_sync_en && !timediff_set_flg && abs(last_timestamp_lidar - last_timestamp_imu) > 1 && !imu_buffer.empty())
     {
         timediff_set_flg = true;
         timediff_lidar_wrt_imu = last_timestamp_lidar + 0.1 - last_timestamp_imu;
-        printf("Self sync IMU and LiDAR, time diff is %.10lf \n", timediff_lidar_wrt_imu);
+        RCLCPP_INFO(rclcpp::get_logger("laser_mapping"),"[TIME_SYNC] offset_s=%.10f",timediff_lidar_wrt_imu);
     }
 
     PointCloudXYZI::Ptr  ptr(new PointCloudXYZI());
@@ -368,7 +371,7 @@ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
 
     if (timestamp < last_timestamp_imu)
     {
-        std::cerr << "lidar loop back, clear buffer" << std::endl;
+        RCLCPP_WARN(rclcpp::get_logger("laser_mapping"), "[TIME_RESET] timestamp went backwards; clearing buffer");
         imu_buffer.clear();
     }
 
@@ -830,7 +833,8 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
     if (effct_feat_num < 1)
     {
         ekfom_data.valid = false;
-        std::cerr << "No Effective Points!" << std::endl;
+        static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("laser_mapping"),log_clock,30000,"[SCAN_DEGRADED] no effective points");
         // ROS_WARN("No Effective Points! \n");
         return;
     }
@@ -878,9 +882,18 @@ void h_share_model(state_ikfom &s, esekfom::dyn_share_datastruct<double> &ekfom_
 
 class LaserMappingNode : public rclcpp::Node
 {
+    rclcpp::Subscription<std_msgs::msg::String>::SharedPtr log_mode_sub_;
 public:
     LaserMappingNode(const rclcpp::NodeOptions& options = rclcpp::NodeOptions()) : Node("laser_mapping", options)
     {
+    log_mode_sub_ = create_subscription<std_msgs::msg::String>(
+      "/ngd/log_mode", rclcpp::QoS(1).reliable().transient_local(),
+      [this](std_msgs::msg::String::ConstSharedPtr msg) {
+        if (msg->data != "normal" && msg->data != "verbose") return;
+        auto logger = get_logger();
+        logger.set_level(msg->data == "verbose" ? rclcpp::Logger::Level::Debug : rclcpp::Logger::Level::Info);
+        RCLCPP_INFO(logger, "[LOG_MODE_CHANGED] mode=%s", msg->data.c_str());
+      });
         this->declare_parameter<bool>("publish.path_en", true);
         this->declare_parameter<bool>("publish.effect_map_en", false);
         this->declare_parameter<bool>("publish.map_en", false);
@@ -1066,7 +1079,8 @@ private:
 
             if (feats_undistort->empty() || (feats_undistort == NULL))
             {
-                RCLCPP_WARN(this->get_logger(), "No point, skip this scan!\n");
+                static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+                RCLCPP_WARN_THROTTLE(this->get_logger(),log_clock,30000,"[SCAN_REJECTED] no points");
                 return;
             }
 
@@ -1104,7 +1118,8 @@ private:
             /*** ICP and iterated Kalman filter update ***/
             if (feats_down_size < 5)
             {
-                RCLCPP_WARN(this->get_logger(), "No point, skip this scan!\n");
+                static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+                RCLCPP_WARN_THROTTLE(this->get_logger(),log_clock,30000,"[SCAN_REJECTED] no points");
                 return;
             }
             
@@ -1160,6 +1175,14 @@ private:
             if (effect_pub_en) publish_effect_world(pubLaserCloudEffect_);
             // if (map_pub_en) publish_map(pubLaserCloudMap_);
 
+            {
+                static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+                RCLCPP_INFO_THROTTLE(this->get_logger(),log_clock,5000,
+                    "[STATUS] scan_points=%zu downsampled_points=%d processing_ms=%.3f position_m=(%.3f,%.3f,%.3f)",
+                    feats_undistort->points.size(),feats_down_size,(t5-t0)*1000.0,
+                    state_point.pos(0),state_point.pos(1),state_point.pos(2));
+            }
+
             /*** Debug variables ***/
             if (runtime_pos_log)
             {
@@ -1183,7 +1206,10 @@ private:
                 s_plot9[time_log_counter] = aver_time_consu;
                 s_plot10[time_log_counter] = add_point_size;
                 time_log_counter ++;
-                printf("[ mapping ]: time: IMU + Map + Input Downsample: %0.6f ave match: %0.6f ave solve: %0.6f  ave ICP: %0.6f  map incre: %0.6f ave total: %0.6f icp: %0.6f construct H: %0.6f \n",t1-t0,aver_time_match,aver_time_solve,t3-t1,t5-t3,aver_time_consu,aver_time_icp, aver_time_const_H_time);
+                static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+                RCLCPP_DEBUG_THROTTLE(this->get_logger(),log_clock,2000,
+                    "[PERFORMANCE] imu_map_downsample_s=%.6f mean_match_s=%.6f mean_solve_s=%.6f icp_s=%.6f map_increment_s=%.6f mean_total_s=%.6f mean_icp_s=%.6f mean_h_s=%.6f",
+                    t1-t0,aver_time_match,aver_time_solve,t3-t1,t5-t3,aver_time_consu,aver_time_icp,aver_time_const_H_time);
                 ext_euler = SO3ToEuler(state_point.offset_R_L_I);
                 fout_out << setw(20) << Measures.lidar_beg_time - first_lidar_time << " " << euler_cur.transpose() << " " << state_point.pos.transpose()<< " " << ext_euler.transpose() << " "<<state_point.offset_T_L_I.transpose()<<" "<< state_point.vel.transpose() \
                 <<" "<<state_point.bg.transpose()<<" "<<state_point.ba.transpose()<<" "<<state_point.grav<<" "<<feats_undistort->points.size()<<endl;
