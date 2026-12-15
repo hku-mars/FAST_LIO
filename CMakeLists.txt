@@ -108,7 +108,7 @@ target_link_libraries(fastlio_mapping ${PCL_LIBRARIES} ${PYTHON_LIBRARIES} Eigen
 target_link_libraries(highrate_odom Eigen3::Eigen)
 
 ament_target_dependencies(fastlio_mapping ${dependencies})
-ament_target_dependencies(highrate_odom rclcpp sensor_msgs nav_msgs)
+ament_target_dependencies(highrate_odom rclcpp sensor_msgs nav_msgs std_msgs)
 
 list(APPEND EOL_LIST "foxy" "galactic" "eloquent" "dashing" "crystal")
 
