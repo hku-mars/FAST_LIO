@@ -1,4 +1,5 @@
 #include "preprocess.h"
+#include <rclcpp/rclcpp.hpp>
 
 #include <pcl/common/common.h>
 
@@ -161,7 +162,9 @@ void Preprocess::avia_handler(const livox_ros_driver2::msg::CustomMsg::UniquePtr
       // pl_surf += pl;
     }
     time += omp_get_wtime() - t0;
-    printf("Feature extraction time: %lf \n", time / count);
+    static thread_local rclcpp::Clock log_clock(RCL_STEADY_TIME);
+    RCLCPP_DEBUG_THROTTLE(rclcpp::get_logger("laser_mapping"),log_clock,2000,
+        "[FEATURE_EXTRACTION_DEBUG] mean_s=%.6f",time/count);
   }
   else
   {
@@ -594,7 +597,7 @@ void Preprocess::give_feature(pcl::PointCloud<PointType>& pl, vector<orgtype>& t
   int plsize2;
   if (plsize == 0)
   {
-    printf("something wrong\n");
+    RCLCPP_WARN(rclcpp::get_logger("laser_mapping"),"[PREPROCESS_WARNING] unexpected feature state");
     return;
   }
   uint head = 0;
