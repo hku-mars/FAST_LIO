@@ -301,7 +301,8 @@ void ImuProcess::UndistortPcl(const MeasureGroup &meas, esekfom::esekf<state_ikf
   /*** undistort each lidar point (backward propagation) ***/
   if (pcl_out.points.begin() == pcl_out.points.end()) return;
   auto it_pcl = pcl_out.points.end() - 1;
-  for (auto it_kp = IMUpose.end() - 1; it_kp != IMUpose.begin(); it_kp--)
+  bool all_points_undistorted = false;  // stop once the first point is done, so no point is compensated twice
+  for (auto it_kp = IMUpose.end() - 1; it_kp != IMUpose.begin() && !all_points_undistorted; it_kp--)
   {
     auto head = it_kp - 1;
     auto tail = it_kp;
@@ -331,7 +332,11 @@ void ImuProcess::UndistortPcl(const MeasureGroup &meas, esekfom::esekf<state_ikf
       it_pcl->y = P_compensate(1);
       it_pcl->z = P_compensate(2);
 
-      if (it_pcl == pcl_out.points.begin()) break;
+      if (it_pcl == pcl_out.points.begin())
+      {
+        all_points_undistorted = true;
+        break;
+      }
     }
   }
 }
