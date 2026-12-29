@@ -76,6 +76,7 @@ public:
     }
 
 private:
+    bool stale_state_ = false;
     // ---------------- IMU: propagate + publish at IMU rate ----------------
     void imuCb(const sensor_msgs::msg::Imu::ConstSharedPtr msg)
     {
@@ -94,6 +95,17 @@ private:
 
         if (!initialized_) return;
 
+        const double age = s.t - t_state_;
+        if (age > 0.5) {
+            static thread_local rclcpp::Clock clock(RCL_STEADY_TIME);
+            RCLCPP_WARN_THROTTLE(get_logger(),clock,1000,
+                "[LIO_IMU_ONLY] state_age_s=%.3f imu_s=%.6f state_s=%.6f speed=%.3f",
+                age, s.t, t_state_, x_.vel.norm());
+            stale_state_ = true;
+        } else if (stale_state_) {
+            RCLCPP_WARN(get_logger(),"[LIO_STATE_FRESH] state_age_s=%.3f verify localization before flight",age);
+            stale_state_ = false;
+        }
         const Imu &head = buf_.size() >= 2 ? buf_[buf_.size() - 2] : s;
         step(head, s, std::max(head.t, t_state_), s.t);
         publish(s);

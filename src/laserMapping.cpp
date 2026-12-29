@@ -33,6 +33,8 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
 #include <omp.h>
+#include "scan_diagnostics.hpp"
+static ScanDiagnostics diag;
 #include <mutex>
 #include <math.h>
 #include <thread>
@@ -284,6 +286,11 @@ void lasermap_fov_segment()
 
 void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg) 
 {
+    diag.stage = "preprocess";
+    diag.rx_ms = diag.now();
+    diag.lidar_ns = rclcpp::Time(msg->header.stamp).nanoseconds();
+    diag.raw_points = msg->width * msg->height;
+    ++diag.lidar;
     mtx_buffer.lock();
     scan_count ++;
     double cur_time = get_time_sec(msg->header.stamp);
@@ -301,6 +308,9 @@ void standard_pcl_cbk(const sensor_msgs::msg::PointCloud2::UniquePtr msg)
     PointCloudXYZI::Ptr  ptr(new PointCloudXYZI());
     p_pre->process(msg, ptr);
     lidar_buffer.push_back(ptr);
+    diag.kept_points = ptr->size();
+    diag.lidar_queue = lidar_buffer.size();
+    diag.stage = "buffered";
     time_buffer.push_back(cur_time);
     last_timestamp_lidar = cur_time;
     s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
@@ -312,6 +322,11 @@ double timediff_lidar_wrt_imu = 0.0;
 bool   timediff_set_flg = false;
 void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg) 
 {
+    diag.stage = "preprocess";
+    diag.rx_ms = diag.now();
+    diag.lidar_ns = rclcpp::Time(msg->header.stamp).nanoseconds();
+    diag.raw_points = msg->points.size();
+    ++diag.lidar;
     mtx_buffer.lock();
     double cur_time = get_time_sec(msg->header.stamp);
     double preprocess_start_time = omp_get_wtime();
@@ -344,6 +359,9 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
     PointCloudXYZI::Ptr  ptr(new PointCloudXYZI());
     p_pre->process(msg, ptr);
     lidar_buffer.push_back(ptr);
+    diag.kept_points = ptr->size();
+    diag.lidar_queue = lidar_buffer.size();
+    diag.stage = "buffered";
     time_buffer.push_back(last_timestamp_lidar);
     
     s_plot11[scan_count] = omp_get_wtime() - preprocess_start_time;
@@ -353,6 +371,8 @@ void livox_pcl_cbk(const livox_ros_driver2::msg::CustomMsg::UniquePtr msg)
 
 void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
 {
+    diag.imu_ms = diag.now();
+    ++diag.imu;
     publish_count ++;
     // cout<<"IMU got at: "<<msg_in->header.stamp.toSec()<<endl;
     sensor_msgs::msg::Imu::SharedPtr msg(new sensor_msgs::msg::Imu(*msg_in));
@@ -375,6 +395,7 @@ void imu_cbk(const sensor_msgs::msg::Imu::UniquePtr msg_in)
         imu_buffer.clear();
     }
 
+    diag.imu_ns = rclcpp::Time(msg->header.stamp).nanoseconds();
     last_timestamp_imu = timestamp;
 
     imu_buffer.push_back(msg);
@@ -386,7 +407,10 @@ double lidar_mean_scantime = 0.0;
 int    scan_num = 0;
 bool sync_packages(MeasureGroup &meas)
 {
+    diag.imu_queue = imu_buffer.size();
+    diag.lidar_queue = lidar_buffer.size();
     if (lidar_buffer.empty() || imu_buffer.empty()) {
+        diag.stage = lidar_buffer.empty() ? "wait_scan" : "wait_imu";
         return false;
     }
 
@@ -416,6 +440,8 @@ bool sync_packages(MeasureGroup &meas)
         lidar_pushed = true;
     }
 
+    diag.end_ns = int64_t(lidar_end_time * 1e9);
+    diag.stage = "wait_imu_end";
     if (last_timestamp_imu < lidar_end_time)
     {
         return false;
@@ -1016,7 +1042,15 @@ public:
         /*** ROS subscribe initialization ***/
         if (p_pre->lidar_type == AVIA)
         {
-            sub_pcl_livox_ = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(lid_topic, 20, livox_pcl_cbk);
+            rclcpp::SubscriptionOptions options;
+            options.event_callbacks.message_lost_callback = [logger=get_logger()](rclcpp::QOSMessageLostInfo &info) {
+                diag.lost = info.total_count;
+                static thread_local rclcpp::Clock clock(RCL_STEADY_TIME);
+                RCLCPP_WARN_THROTTLE(logger,clock,1000,"[LIO_DDS_LOSS] change=%d total=%d",
+                                     info.total_count_change, info.total_count);
+            };
+            sub_pcl_livox_ = this->create_subscription<livox_ros_driver2::msg::CustomMsg>(
+                lid_topic, 20, livox_pcl_cbk, options);
         }
         else
         {
@@ -1054,8 +1088,11 @@ public:
 private:
     void timer_callback()
     {
+        diag.tick_ms = diag.now();
         if(sync_packages(Measures))
         {
+            ++diag.paired;
+            diag.stage = "imu_process";
             if (flg_first_scan)
             {
                 first_lidar_time = Measures.lidar_beg_time;
@@ -1148,6 +1185,7 @@ private:
             /*** iterated state estimation ***/
             double t_update_start = omp_get_wtime();
             double solve_H_time = 0;
+            diag.stage = "ekf";
             kf.update_iterated_dyn_share_modified(LASER_POINT_COV, solve_H_time);
             state_point = kf.get_x();
             euler_cur = SO3ToEuler(state_point.rot);
@@ -1160,8 +1198,15 @@ private:
             double t_update_end = omp_get_wtime();
 
             /******* Publish odometry *******/
+            diag.effective = effct_feat_num;
+            diag.stage = "publish_odom";
             publish_odometry(pubOdomAftMapped_, tf_broadcaster_);
+            diag.stage = "publish_state";
             publish_lio_state(pubLioState_);
+            diag.state_ns = diag.end_ns.load();
+            diag.state_ms = diag.now();
+            ++diag.states;
+            diag.stage = "map_update";
 
             /*** add the feature points to map kdtree ***/
             t3 = omp_get_wtime();
@@ -1169,10 +1214,13 @@ private:
             t5 = omp_get_wtime();
             
             /******* Publish points *******/
+            diag.stage = "publish_clouds";
             if (path_en)                         publish_path(pubPath_);
             if (scan_pub_en)      publish_frame_world(pubLaserCloudFull_);
             if (scan_pub_en && scan_body_pub_en) publish_frame_body(pubLaserCloudFull_body_);
             if (effect_pub_en) publish_effect_world(pubLaserCloudEffect_);
+            ++diag.scans_done;
+            diag.stage = "complete";
             // if (map_pub_en) publish_map(pubLaserCloudMap_);
 
             {
@@ -1272,7 +1320,15 @@ int main(int argc, char** argv)
 
     signal(SIGINT, SigHandle);
 
-    rclcpp::spin(std::make_shared<LaserMappingNode>());
+    {
+        auto node = std::make_shared<LaserMappingNode>();
+        std::atomic<bool> done{false};
+        std::thread monitor([&]{ diag.monitor(node->get_logger(), done); });
+        try { rclcpp::spin(node); }
+        catch (...) { done = true; monitor.join(); throw; }
+        done = true;
+        monitor.join();
+    }
 
     if (rclcpp::ok())
         rclcpp::shutdown();
