@@ -95,12 +95,12 @@ private:
 
         if (!initialized_) return;
 
-        const double age = s.t - t_state_;
+        const double age = s.t - last_correction_time_;
         if (age > 0.5) {
             static thread_local rclcpp::Clock clock(RCL_STEADY_TIME);
             RCLCPP_WARN_THROTTLE(get_logger(),clock,1000,
                 "[LIO_IMU_ONLY] state_age_s=%.3f imu_s=%.6f state_s=%.6f speed=%.3f",
-                age, s.t, t_state_, x_.vel.norm());
+                age, s.t, last_correction_time_, x_.vel.norm());
             stale_state_ = true;
         } else if (stale_state_) {
             RCLCPP_WARN(get_logger(),"[LIO_STATE_FRESH] state_age_s=%.3f verify localization before flight",age);
@@ -122,6 +122,7 @@ private:
         x_.q    = Eigen::Quaterniond(m->rot[3], m->rot[0], m->rot[1], m->rot[2]).normalized();
         P_ = Eigen::Map<const Eigen::Matrix<double, 23, 23, Eigen::RowMajor>>(m->cov.data());
         t_state_ = rclcpp::Time(m->header.stamp).seconds();
+        last_correction_time_ = t_state_;
         if (!initialized_) RCLCPP_INFO(get_logger(), "[READY] LIO state initialized");
         initialized_ = true;
 
@@ -227,6 +228,7 @@ private:
     State x_;
     M23 P_ = M23::Identity();
     double t_state_ = 0.0;
+    double last_correction_time_ = 0.0;
     bool initialized_ = false;
     std::deque<Imu> buf_;
 
