@@ -30,6 +30,8 @@
   <depend>pcl_conversions</depend>
   <depend>livox_ros_driver2</depend>
 
+  <exec_depend>launch_ros</exec_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
   <exec_depend>rosidl_default_runtime</exec_depend>
   <member_of_group>rosidl_interface_packages</member_of_group>
 

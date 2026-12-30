@@ -117,8 +117,19 @@ endif()
 
 ament_target_dependencies(fastlio_mapping ${dependencies})
 
+add_executable(indoor_lio src/indoor/node.cpp)
+target_link_libraries(indoor_lio Eigen3::Eigen)
+ament_target_dependencies(indoor_lio rclcpp nav_msgs sensor_msgs std_msgs)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(indoor_test test/indoor_test.cpp)
+  target_include_directories(indoor_test PRIVATE src)
+  target_link_libraries(indoor_test Eigen3::Eigen)
+endif()
+
 # ---------------- Install --------------- #
-install(TARGETS fastlio_mapping
+install(TARGETS fastlio_mapping indoor_lio
   DESTINATION lib/${PROJECT_NAME}
 )
 
