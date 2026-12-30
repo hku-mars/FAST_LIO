@@ -50,6 +50,8 @@ find_path(MATPLOTLIB_CPP_INCLUDE_DIRS "matplotlibcpp.h")
 # ROS dependencies
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
+find_package(tf2_ros REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
@@ -57,13 +59,14 @@ find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
 find_package(visualization_msgs REQUIRED)
-find_package(pcl_ros REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(livox_ros_driver2 REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 
 set(dependencies
   rclcpp
+  tf2_ros
+  tf2_geometry_msgs
   rclcpp_components
   geometry_msgs
   nav_msgs
@@ -71,7 +74,6 @@ set(dependencies
   std_msgs
   std_srvs
   visualization_msgs
-  pcl_ros
   pcl_conversions
   livox_ros_driver2
 )
@@ -115,8 +117,19 @@ endif()
 
 ament_target_dependencies(fastlio_mapping ${dependencies})
 
+add_executable(indoor_lio src/indoor/node.cpp)
+target_link_libraries(indoor_lio Eigen3::Eigen)
+ament_target_dependencies(indoor_lio rclcpp nav_msgs sensor_msgs std_msgs)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(indoor_test test/indoor_test.cpp)
+  target_include_directories(indoor_test PRIVATE src)
+  target_link_libraries(indoor_test Eigen3::Eigen)
+endif()
+
 # ---------------- Install --------------- #
-install(TARGETS fastlio_mapping
+install(TARGETS fastlio_mapping indoor_lio
   DESTINATION lib/${PROJECT_NAME}
 )
 
